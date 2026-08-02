@@ -13,6 +13,12 @@
 // limitations under the License.
 
 // Package symbols contains symbols for built-in functions and predicates.
+// MODIFIED BY SLASHGUARD, 2026-08-02. Changes from the upstream google/mangle file:
+//   - added the :ne (not-equals) built-in predicate
+//   - :string:starts_with now evaluates its pattern argument through the
+//     substitution, so a computed prefix works and not only a program literal
+// Both changes are offered upstream. See CHANGES-SLASHGUARD.md.
+
 package symbols
 
 import (
