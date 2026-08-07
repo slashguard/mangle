@@ -34,6 +34,45 @@ Both changes build clean (`go build ./...`) and were verified against a frozen 1
 corpus: a thirteen-query conformance set matches a SQLite reference implementation
 byte-for-byte on every query, including the prefix join that motivated change 2.
 
+### 3. Taint benchmarks (`engine/taint_bench_test.go`) — ADDITIVE, not a fix
+
+No engine change. Taint checking is the canonical Datalog application, and the question was
+never whether Mangle can express it — recursion, stratified negation, `:ne`, the string
+predicates and lists are all present. The question was which FORMULATION scales, and the
+three differ by orders of magnitude.
+
+Measured on this fork, synthetic flow graph, fanout 2:
+
+| formulation | 100 nodes | 1000 | 5000 |
+|---|---|---|---|
+| set-based reachability | 0.78 ms | 12 ms | 70 ms |
+| reachability + sanitizer barriers | 0.71 ms | 7.5 ms | 33 ms |
+
+| path-carrying (`tainted(V, Path)`) | 12 nodes | 16 | 20 |
+|---|---|---|---|
+| | 8.9 ms | 30 ms | 165 ms |
+
+**Path-carrying costs more at 20 nodes than reachability does at 5000.** The reason is
+counted rather than asserted: at 18 nodes reachability derives 18 facts and path-carrying
+derives 3759, because it derives one fact per distinct path prefix and the path count grows
+like Fibonacci in the node count at fanout 2. `TestPathCarryingExplodes` records that curve.
+
+The consequence for us: a formulation that carries the flow path in the term gives witnesses
+natively and is unusable beyond toy graphs. Staging — cheap set-based reachability first,
+paths reconstructed only for surviving source/sink pairs — is therefore NECESSARY rather than
+an optimisation. That is the shape CodeQL uses; its `DataFlowImplStage1.qll` is described as
+"a fast initial pruning of global (interprocedural) data flow reachability".
+
+Two controls keep the benchmarks honest. `TestTaintFormulationsAgree` requires the
+formulations to find the same answer, because a fast formulation that finds nothing is broken
+rather than cheap. `TestSanitizerActuallyBlocks` requires the barrier to stop a flow on a
+chain with no way round it, or the sanitized benchmark would be measuring a negation that
+never fires — a duplicate of the reachability benchmark wearing a different name.
+
+WHAT THESE DO NOT MEASURE: precision. A synthetic graph has no aliasing, no field
+sensitivity and no interprocedural summaries, so nothing here says how many real findings
+would be true. That needs a corpus with known answers and is a separate question.
+
 ## Upstreaming
 
 Each change is on its own single-concern branch so it can be offered as an independent
