@@ -13,6 +13,11 @@
 // limitations under the License.
 
 // Package functional provides evaluation of function expressions.
+// MODIFIED BY SLASHGUARD, 2026-08-02 and 2026-08-10. Changes from the upstream
+// google/mangle file:
+//   - added the fn:list:concat evaluator
+//   - added the fn:string:to_number evaluator
+// Both changes are offered upstream. See CHANGES-SLASHGUARD.md.
 package functional
 
 import (
@@ -122,6 +127,23 @@ func EvalApplyFn(applyFn ast.ApplyFn, subst ast.Subst) (ast.Constant, error) {
 		}
 		res = append(res, elem)
 		return ast.List(res), nil
+
+	// SLASHGUARD: fn:list:concat — see symbols.Concat for why this exists.
+	case symbols.Concat.Symbol:
+		if l := len(evaluatedArgs); l != 2 {
+			return ast.Constant{}, fmt.Errorf("expected 2 list arguments, got %d argument(s)", l)
+		}
+		var out []ast.Constant
+		for i, arg := range evaluatedArgs {
+			seq, err := arg.ListSeq()
+			if err != nil {
+				return ast.Constant{}, fmt.Errorf("fn:list:concat: argument %d is not a list: %v", i, arg)
+			}
+			for c := range seq {
+				out = append(out, c)
+			}
+		}
+		return ast.List(out), nil
 
 	case symbols.ListContains.Symbol: // fn:list:contains(List, Member)
 		if l := len(evaluatedArgs); l != 2 {
@@ -249,6 +271,31 @@ func EvalApplyFn(applyFn ast.ApplyFn, subst ast.Subst) (ast.Constant, error) {
 		}
 
 		return ast.String(ast.FormatNumber(val.NumValue)), nil
+
+	// SLASHGUARD: fn:string:to_number — the inverse of the case above. See symbols.StringToNumber.
+	//
+	// STRICT, AND DELIBERATELY THE EXACT INVERSE OF ast.FormatNumber: base ten, no whitespace,
+	// no other base. Anything FormatNumber would not have produced is refused. Accepting " 30"
+	// or "0x1e" would mean the engine quietly normalising a declaration that nobody normalised,
+	// and the value being compared would then differ from the value a reader sees in the file.
+	//
+	// IT ERRORS RATHER THAN DERIVING NOTHING, which is the more consequential half. Deriving
+	// nothing on a malformed value makes the premise fail, so a rule of the shape
+	// "find a lifetime longer than the declared maximum" would find nothing and the check would
+	// report clean over a declaration it could not read. An error is loud and names the value.
+	case symbols.StringToNumber.Symbol:
+		if l := len(evaluatedArgs); l != 1 {
+			return ast.Constant{}, fmt.Errorf("expected 1 argument, got %d argument(s)", l)
+		}
+		val := evaluatedArgs[0]
+		if val.Type != ast.StringType {
+			return ast.Constant{}, fmt.Errorf("cannot convert to number: fn:string:to_number() only converts ast.StringType type")
+		}
+		n, err := strconv.ParseInt(val.Symbol, 10, 64)
+		if err != nil {
+			return ast.Constant{}, fmt.Errorf("cannot convert to number: fn:string:to_number(%q) is not a base ten integer", val.Symbol)
+		}
+		return ast.Number(n), nil
 
 	case symbols.Float64ToString.Symbol:
 		if l := len(evaluatedArgs); l != 1 {

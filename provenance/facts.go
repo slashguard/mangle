@@ -29,6 +29,8 @@ import (
 //	uses_rule(ProofID, RuleID)         — which rule fired (omitted for leaves)
 //	premise(ProofID, Index, SubID)     — the Index-th premise was proved by SubID
 //	edb_leaf(ProofID, Fact)            — terminal: Fact comes from the store
+//	truncated_at(ProofID, Fact)        — terminal: the search hit MaxDepth here and this
+//	                                     subtree is UNEXPLAINED. Not an axiom.
 //	absence_leaf(ProofID, Fact)        — terminal: Fact is NOT in the store
 //	                                     (closed-world proof of a negated premise)
 //	binding(ProofID, VarName, Value)   — substitution entries
@@ -65,6 +67,12 @@ func EmitFacts(proofs []*ProofNode, out factstore.FactStore) error {
 			out.Add(ast.NewAtom("proves", pid, factList))
 		case KindAbsence:
 			out.Add(ast.NewAtom("absence_leaf", pid, factList))
+		// SLASHGUARD: a truncated node gets its OWN relation. Emitting it as edb_leaf
+		// asserted a derived fact as an axiom; emitting nothing would have made the
+		// truncation invisible. `truncated_at` says exactly what happened: the search
+		// stopped here and this subtree is unexplained.
+		case KindTruncated:
+			out.Add(ast.NewAtom("truncated_at", pid, factList))
 		case KindDerived, KindLetRow, KindDoAggregate:
 			out.Add(ast.NewAtom("proves", pid, factList))
 			rid, err := ast.Name(n.RuleID)
@@ -174,6 +182,10 @@ func printNode(w io.Writer, n *ProofNode, indent string, printed map[string]bool
 	switch n.Kind {
 	case KindEDB:
 		if _, err := fmt.Fprintf(w, "%s  [EDB]\n", indent); err != nil {
+			return err
+		}
+	case KindTruncated:
+		if _, err := fmt.Fprintf(w, "%s  [TRUNCATED: search exceeded max depth; this subtree is unexplained]\n", indent); err != nil {
 			return err
 		}
 	case KindAbsence:

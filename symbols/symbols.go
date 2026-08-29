@@ -13,11 +13,16 @@
 // limitations under the License.
 
 // Package symbols contains symbols for built-in functions and predicates.
-// MODIFIED BY SLASHGUARD, 2026-08-02. Changes from the upstream google/mangle file:
+// MODIFIED BY SLASHGUARD, 2026-08-02 and 2026-08-10. Changes from the upstream
+// google/mangle file:
 //   - added the :ne (not-equals) built-in predicate
 //   - :string:starts_with now evaluates its pattern argument through the
 //     substitution, so a computed prefix works and not only a program literal
-// Both changes are offered upstream. See CHANGES-SLASHGUARD.md.
+//   - added the fn:list:concat built-in function
+//   - added the :string:matches (RE2) built-in predicate
+//   - added the fn:string:to_number built-in function
+//   - :list:member's documented mode (?, +) now matches its declared one
+// All changes are offered upstream. See CHANGES-SLASHGUARD.md.
 
 package symbols
 
@@ -42,6 +47,20 @@ var (
 
 	// Contains matches string constants that contain the given string.
 	Contains = ast.PredicateSym{":string:contains", 2}
+
+	// SLASHGUARD: StringMatches matches string constants against an RE2 pattern.
+	//
+	// Mangle ships prefix, suffix and substring matching and no pattern matching at all, so
+	// anything shaped "a version at least this recent", "a cipher suite from this family" or
+	// "a directive of this form" had to be decided inside a producer and reach the engine as a
+	// pre-cooked boolean. That moves policy out of the rules, where it is reviewed as part of
+	// the check, and into an extractor, where it is not.
+	//
+	// RE2, so no backreferences and no lookaround — the same limit tools/sgfacts/db.go already
+	// documents for its own regexes, and the reason a pattern can never backtrack pathologically.
+	// An invalid pattern is an ERROR, never a silent non-match: a check whose pattern does not
+	// compile must fail loudly rather than report that it found nothing.
+	StringMatches = ast.PredicateSym{":string:matches", 2}
 
 	// Filter is turning a boolean function into a predicate.
 	Filter = ast.PredicateSym{":filter", 1}
@@ -93,7 +112,19 @@ var (
 	// MatchField mode(+, +, -) matches a field in a struct.
 	MatchField = ast.PredicateSym{":match_field", 3}
 
-	// ListMember mode(+, -) either checks membership or binds var to every element.
+	// ListMember mode(?, +) either checks membership or binds var to every element.
+	//
+	// SLASHGUARD: the mode in builtin.Predicates read (-, +) — first argument OUTPUT ONLY —
+	// while this comment, and the evaluator, always said both. `builtin.Decide` has an
+	// `if !memberIsVar` branch that runs fn:list:contains for exactly the bound case, and it
+	// was unreachable: ast.Mode.Check rejected the goal first, with "expected ... to be a free
+	// variable". The mode was the whole of the restriction.
+	//
+	// WHAT IT COST. An allowlist test is the natural shape of a great many security rules —
+	// "the algorithm is one of the approved ones", "the audience is one this service answers
+	// to" — and each is `:list:member(Value, Approved)` with Value bound by an earlier premise.
+	// The workaround was to enumerate and compare, `:list:member(M, Approved), M = Value`,
+	// which computes the same answer while reading as a search for something already known.
 	ListMember = ast.PredicateSym{":list:member", 2}
 
 	// WithinDistance is a relation on numbers X, Y, Z satisfying |X - Y| < Z.
@@ -195,6 +226,15 @@ var (
 	// Append appends a element to a list.
 	Append = ast.FunctionSym{"fn:list:append", 2}
 
+	// SLASHGUARD: Concat concatenates two lists.
+	//
+	// Needed for compositional summaries with access paths. Instantiating a function summary
+	// at a call site composes the summary's path with the path the actual argument already
+	// carries — `fn:list:append` cannot do this, it appends a single ELEMENT. Without
+	// concatenation the composition has to be written as a recursive Datalog rule whose
+	// intermediate results are unbounded, which is the thing access paths must not be.
+	Concat = ast.FunctionSym{"fn:list:concat", 2}
+
 	// ListGet is a function (List, Number) which returns element at index 'Number'.
 	ListGet = ast.FunctionSym{"fn:list:get", 2}
 
@@ -245,6 +285,21 @@ var (
 	StringConcatenate = ast.FunctionSym{"fn:string:concat", -1}
 	// StringReplace replaces old with new in the first n occurrences of a string.
 	StringReplace = ast.FunctionSym{"fn:string:replace", 4}
+
+	// SLASHGUARD: StringToNumber converts from ast.StringType to ast.NumberType.
+	//
+	// Mangle ships every conversion in the other direction — fn:number:to_string,
+	// fn:float64:to_string, fn:name:to_string — and none back. That asymmetry is fine until a
+	// program has to compare a value that arrived as text against one that arrived as a number,
+	// which is the ordinary case for a policy check: the declared answer is parsed out of YAML
+	// and reaches the fact base as a string, while the literal it must be held to is read out
+	// of source and reaches it as a number. `:lt` cannot bridge those, so the comparison was
+	// inexpressible and the alternative was to make each producer guess which side to coerce.
+	//
+	// It ERRORS on a string that is not a number rather than yielding zero. A silent zero would
+	// make every `:lt` comparison against it succeed, so a malformed declaration would read as
+	// a satisfied policy — the exact shape of failure the four-state model exists to prevent.
+	StringToNumber = ast.FunctionSym{"fn:string:to_number", 1}
 
 	// Time functions
 
@@ -374,7 +429,13 @@ var (
 		StartsWith:  NewRelType(ast.StringBound, ast.StringBound),
 		EndsWith:    NewRelType(ast.StringBound, ast.StringBound),
 		Contains:    NewRelType(ast.StringBound, ast.StringBound),
-		Filter:      NewRelType(BoolType()),
+		// SLASHGUARD: :string:matches. A builtin needs FOUR registrations, not three —
+		// the symbol, the mode in builtin.Predicates, the evaluator, and this relation type.
+		// Omitting this one loads and evaluates in the unit tests and fails in the driver with
+		// "cannot find assignment that works for premise", which names neither the missing
+		// table nor the predicate's intended type.
+		StringMatches: NewRelType(ast.StringBound, ast.StringBound),
+		Filter:        NewRelType(BoolType()),
 		// TODO: support float64
 		Lt: NewRelType(ast.NumberBound, ast.NumberBound),
 		Ne: NewRelType(ast.AnyBound, ast.AnyBound),

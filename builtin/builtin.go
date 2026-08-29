@@ -13,11 +13,16 @@
 // limitations under the License.
 
 // Package builtin contains functions for evaluating built-in predicates.
-// MODIFIED BY SLASHGUARD, 2026-08-02. Changes from the upstream google/mangle file:
+// MODIFIED BY SLASHGUARD, 2026-08-02 and 2026-08-10. Changes from the upstream
+// google/mangle file:
 //   - added the :ne (not-equals) built-in predicate
 //   - :string:starts_with now evaluates its pattern argument through the
 //     substitution, so a computed prefix works and not only a program literal
-// Both changes are offered upstream. See CHANGES-SLASHGUARD.md.
+//   - :list:member accepts a BOUND first argument (mode was output-only, while the
+//     evaluator had always handled the bound case), so an allowlist test is writable
+//   - added the :string:matches (RE2) built-in predicate
+//   - added the fn:string:to_number built-in function type
+// All changes are offered upstream. See CHANGES-SLASHGUARD.md.
 
 package builtin
 
@@ -25,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
@@ -54,7 +60,8 @@ var (
 		symbols.DurationLe:     {ast.ArgModeInput, ast.ArgModeInput},
 		symbols.DurationGt:     {ast.ArgModeInput, ast.ArgModeInput},
 		symbols.DurationGe:     {ast.ArgModeInput, ast.ArgModeInput},
-		symbols.ListMember:     {ast.ArgModeOutput, ast.ArgModeInput},
+		symbols.ListMember:     {ast.ArgModeInputOutput, ast.ArgModeInput}, // SLASHGUARD: was ArgModeOutput
+		symbols.StringMatches:  {ast.ArgModeInput, ast.ArgModeInput},       // SLASHGUARD
 		symbols.WithinDistance: {ast.ArgModeInput, ast.ArgModeInput, ast.ArgModeInput},
 		symbols.MatchPair:      {ast.ArgModeInput, ast.ArgModeOutput, ast.ArgModeOutput},
 		symbols.MatchCons:      {ast.ArgModeInput, ast.ArgModeOutput, ast.ArgModeOutput},
@@ -102,6 +109,7 @@ var (
 		symbols.ListGet:      symbols.NewFunType(symbols.NewOptionType(varX) /* <= */, listOfX, ast.NumberBound),
 		symbols.ListContains: symbols.NewFunType(symbols.BoolType() /* <= */, listOfX, varX),
 		symbols.Append:       symbols.NewFunType(listOfX /* <= */, listOfX, varX),
+		symbols.Concat:       symbols.NewFunType(listOfX /* <= */, listOfX, listOfX),
 		symbols.Cons:         symbols.NewFunType(listOfX /* <= */, varX, listOfX),
 		symbols.Len:          symbols.NewFunType(ast.NumberBound /* <= */, listOfX),
 		symbols.Pair:         symbols.NewFunType(symbols.NewPairType(varX, varY) /* <= */, varX, varY),
@@ -112,6 +120,7 @@ var (
 			ast.StringBound /* <= */, ast.StringBound),
 		symbols.StructGet:       symbols.NewFunType(ast.AnyBound /* <= */, ast.AnyBound, ast.NameBound),
 		symbols.NumberToString:  symbols.NewFunType(ast.StringBound /* <= */, ast.NumberBound),
+		symbols.StringToNumber:  symbols.NewFunType(ast.NumberBound /* <= */, ast.StringBound), // SLASHGUARD
 		symbols.Float64ToString: symbols.NewFunType(ast.StringBound /* <= */, ast.Float64Bound),
 		symbols.NameToString:    symbols.NewFunType(ast.StringBound /* <= */, ast.NameBound),
 		symbols.NameRoot:        symbols.NewFunType(ast.NameBound /* <= */, ast.NameBound),
@@ -243,6 +252,9 @@ func Decide(atom ast.Atom, subst *unionfind.UnionFind) (bool, []*unionfind.Union
 	case symbols.EndsWith.Symbol:
 		fallthrough
 	case symbols.Contains.Symbol:
+		fallthrough
+	// SLASHGUARD: :string:matches routes through match() like every other string predicate.
+	case symbols.StringMatches.Symbol:
 		fallthrough
 	case symbols.MatchPrefix.Symbol:
 		fallthrough
@@ -526,6 +538,38 @@ func match(pattern ast.Atom, subst *unionfind.UnionFind) (bool, *unionfind.Union
 			return false, nil, nil
 		}
 		return strings.Contains(str.Symbol, pat.Symbol), subst, nil
+
+	// SLASHGUARD: :string:matches — see symbols.StringMatches for why it exists.
+	//
+	// BOTH ARGUMENTS ARE EVALUATED through the substitution, for the reason recorded on
+	// :string:starts_with: a pattern that must be a program literal cannot be joined against
+	// data, which is most of what a pattern is wanted for here — the approved set lives in a
+	// declaration file, not in the rule.
+	//
+	// AN INVALID PATTERN IS AN ERROR. regexp.MatchString would return (false, err) and a
+	// caller that dropped the error would report "did not match", which is indistinguishable
+	// from a clean answer and is the failure mode this whole file's design is against.
+	case symbols.StringMatches.Symbol:
+		if len(pattern.Args) != 2 {
+			return false, nil, fmt.Errorf("wrong number of arguments for built-in predicate ':string:matches': %v", pattern.Args)
+		}
+		evaluatedPat, err := functional.EvalExpr(pattern.Args[1], subst)
+		if err != nil {
+			return false, nil, err
+		}
+		pat, ok := evaluatedPat.(ast.Constant)
+		if !ok || pat.Type != ast.StringType {
+			return false, nil, fmt.Errorf("2nd argument must evaluate to a string for ':string:matches': %v", pattern)
+		}
+		re, err := regexp.Compile(pat.Symbol)
+		if err != nil {
+			return false, nil, fmt.Errorf("':string:matches' pattern %q does not compile: %w", pat.Symbol, err)
+		}
+		str, ok := evaluatedArg.(ast.Constant)
+		if !ok || str.Type != ast.StringType {
+			return false, nil, nil
+		}
+		return re.MatchString(str.Symbol), subst, nil
 
 	case symbols.MatchPair.Symbol:
 		if len(pattern.Args) != 3 {

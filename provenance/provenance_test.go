@@ -29,7 +29,7 @@ import (
 
 // buildAndEval parses a Mangle source, analyzes + evaluates it, and returns
 // the resulting ProgramInfo along with the populated fact store.
-func buildAndEval(t *testing.T, source string) (*analysis.ProgramInfo, factstore.SimpleInMemoryStore) {
+func buildAndEval(t testing.TB, source string) (*analysis.ProgramInfo, factstore.SimpleInMemoryStore) {
 	t.Helper()
 	unit, err := parse.Unit(strings.NewReader(source))
 	if err != nil {
@@ -57,7 +57,7 @@ func buildAndEval(t *testing.T, source string) (*analysis.ProgramInfo, factstore
 	return pi, store
 }
 
-func mustAtom(t *testing.T, s string) ast.Atom {
+func mustAtom(t testing.TB, s string) ast.Atom {
 	t.Helper()
 	a, err := parse.Atom(s)
 	if err != nil {
